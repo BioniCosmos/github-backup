@@ -182,6 +182,22 @@ fn main() -> Result<()> {
     } else {
         backup(&ctx)?;
     }
+
+    if let Some(remote) = ctx.remote.into_inner() {
+        let cache = remote
+            .0
+            .into_values()
+            .flat_map(|repos| {
+                repos
+                    .into_values()
+                    .map(|repo| (repo.full_name, repo.pushed_at))
+            })
+            .collect::<HashMap<_, _>>();
+        fs::write(
+            ctx.cache_dir.join("remote.json"),
+            serde_json::to_vec(&cache)?,
+        )?;
+    }
     Ok(())
 }
 
@@ -196,6 +212,7 @@ struct RemoteRepo {
     full_name: String,
     #[serde(deserialize_with = "deserialize_owner")]
     owner: String,
+    pushed_at: String,
     clone_url: String,
 }
 
@@ -234,13 +251,14 @@ fn backup(ctx: &Context) -> Result<()> {
         fs::create_dir_all(base_dir.join(owner))?;
     }
 
-    let repos = ctx.remote().flat();
+    let repos = find_updated_repos(ctx);
     Task::scope(repos.len().min(8), |scope| {
         for RemoteRepo {
             name,
             full_name,
             owner,
             clone_url,
+            ..
         } in repos
         {
             scope.run(move || {
@@ -687,4 +705,20 @@ fn indent(s: &str, prefix: &str) -> String {
         .map(|line| format!("{prefix}{line}"))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn find_updated_repos(ctx: &Context) -> Vec<&RemoteRepo> {
+    let new = ctx.remote().flat();
+    let Ok(old) = File::open(ctx.cache_dir.join("remote.json")) else {
+        return new;
+    };
+    let Ok(old) = serde_json::from_reader::<_, HashMap<String, String>>(old) else {
+        return new;
+    };
+    new.into_iter()
+        .filter(|repo| {
+            let old = old.get(&repo.full_name);
+            old.is_none() || old.is_some_and(|old_push_time| &repo.pushed_at > old_push_time)
+        })
+        .collect()
 }

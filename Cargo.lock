@@ -163,6 +163,7 @@ dependencies = [
  "base64",
  "dotenvy",
  "serde",
+ "serde_json",
  "ureq",
 ]
 
