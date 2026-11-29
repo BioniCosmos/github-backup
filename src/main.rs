@@ -21,11 +21,13 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
 use serde::{Deserialize, Deserializer};
+use serde_json::{Value, json};
 use ureq::{
-    Agent, Body, SendBody,
+    Agent, Body, RequestBuilder, SendBody,
     config::Config,
     http::{HeaderMap, HeaderValue, Request, Response, StatusCode, header},
     middleware::MiddlewareNext,
+    typestate::WithBody,
 };
 
 #[derive(Default)]
@@ -149,6 +151,13 @@ impl Context {
             )
         })
     }
+
+    fn graphql(token: &str) -> RequestBuilder<WithBody> {
+        ureq::post("https://api.github.com/graphql").header(
+            header::AUTHORIZATION,
+            HeaderValue::try_from(format!("Bearer {}", token)).expect("invalid token"),
+        )
+    }
 }
 
 #[rustfmt::skip]
@@ -233,6 +242,27 @@ struct Author {
     name: String,
     email: String,
     date: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LRepo {
+    name_with_owner: String,
+    object: LCommit,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LCommit {
+    abbreviated_oid: String,
+    author: LAuthor,
+    message_headline: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct LAuthor {
+    date: String,
+    name: String,
 }
 
 fn deserialize_owner<'de, D>(deserializer: D) -> Result<String, D::Error>
@@ -434,39 +464,47 @@ Date:   {date}\n"
             }
         }
         0 => {
-            let http = ctx.http();
+            let token = ctx.token();
             let repos = ctx.remote().query_by_name(repo_name);
+            let query = r#"query($owner: String!, $name: String!) {
+                repository(owner: $owner, name: $name) {
+                    nameWithOwner
+                    object(expression: "HEAD") {
+                        ... on Commit { abbreviatedOid author { date, name } messageHeadline }
+                    }
+                }
+            }"#;
             let latest_commits = Task::scope(repos.len().min(8), |scope| {
                 for repo in &repos {
-                    scope.run(|| {
-                        Ok(http
-                            .get(format!(
-                                "https://api.github.com/repos/{}/commits",
-                                repo.full_name
-                            ))
-                            .query("per_page", "1")
-                            .call()?
+                    scope.run(move || {
+                        let res = Context::graphql(token)
+                            .send_json(json!({
+                                "query": query,
+                                "variables": { "owner": repo.owner, "name": repo.name },
+                            }))?
                             .body_mut()
-                            .read_json::<[CommitMeta; 1]>()?
-                            .into_iter()
-                            .next()
-                            .unwrap())
+                            .read_json::<Value>()?;
+                        Ok(serde_json::from_value::<LRepo>(
+                            res.pointer("/data/repository")
+                                .with_context(|| format!("invalid format: {res}"))?
+                                .clone(),
+                        )?)
                     });
                 }
             })?;
-            for (
-                CommitMeta {
-                    sha,
-                    commit: Commit { author, message },
-                },
-                RemoteRepo { full_name, .. },
-            ) in latest_commits.into_iter().zip(repos)
+            for LRepo {
+                name_with_owner,
+                object:
+                    LCommit {
+                        abbreviated_oid,
+                        author,
+                        message_headline,
+                    },
+            } in latest_commits
             {
                 println!(
-                    "{full_name} [{sha}] {}; {}: {}",
-                    author.name,
-                    author.date,
-                    message.lines().next().unwrap_or_default(),
+                    "{name_with_owner} [{abbreviated_oid}] {}; {}: {message_headline}",
+                    author.name, author.date,
                 );
             }
         }
