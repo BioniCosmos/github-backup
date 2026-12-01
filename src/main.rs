@@ -838,27 +838,27 @@ fn to_relative(t: Timestamp) -> String {
     }
     let mut diff = (now - t).as_secs();
     if diff < 90 {
-        return sp(diff, "second");
+        return ago(diff, "second");
     }
     diff = (diff + 30) / 60;
     if diff < 90 {
-        return sp(diff, "minute");
+        return ago(diff, "minute");
     }
     diff = (diff + 30) / 60;
     if diff < 36 {
-        return sp(diff, "hour");
+        return ago(diff, "hour");
     }
     diff = (diff + 12) / 24;
     if diff < 14 {
-        return sp(diff, "day");
+        return ago(diff, "day");
     }
     // 10 weeks
     if diff < 70 {
-        return sp(diff, "week");
+        return ago((diff + 3) / 7, "week");
     }
     // 1 year
     if diff < 365 {
-        return sp(diff, "month");
+        return ago((diff + 15) / 30, "month");
     }
     // 5 years
     if diff < 365 * 5 {
@@ -872,16 +872,21 @@ fn to_relative(t: Timestamp) -> String {
         let years = total_months / 12;
         let months = total_months % 12;
         if months != 0 {
-            return format!("{}, {}", sp(years, "year"), sp(months, "month"));
+            return format!("{}, {}", sp(years, "year"), ago(months, "month"));
         }
-        return sp(years, "year");
+        return ago(years, "year");
     }
     // 182 / 365 = 0.49… < 0.5, so the rounding result should be 0 years. (182 + 182) / 365 < 1, which is correct.
     // However, in Git source code, they choose `183` here. (182 + 183) / 365 = 1, which is wrong.
-    sp((diff + 182) / 365, "year")
+    ago((diff + 182) / 365, "year")
 }
 
 #[inline]
 fn sp(x: i64, unit: &str) -> String {
-    format!("{x} {unit}{} ago", if x == 1 { "" } else { "s" })
+    format!("{x} {unit}{}", if x == 1 { "" } else { "s" })
+}
+
+#[inline]
+fn ago(x: i64, unit: &str) -> String {
+    format!("{} ago", sp(x, unit))
 }
