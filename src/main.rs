@@ -182,7 +182,7 @@ fn main() -> Result<()> {
             },
             "-r" | "--remote" => match args.len() {
                 3 => list_remote_repo(&ctx, &args[2])?,
-                2 => todo!(),
+                2 => list_all_remote(&ctx)?,
                 _ => eprintln!("Too many arguments. Try `--help` for more information."),
             },
             "-v" | "--version" => println!("GitHub Backup {}", version!()),
@@ -471,7 +471,7 @@ Date:   {date}\n"
                 repository(owner: $owner, name: $name) {
                     nameWithOwner
                     object(expression: "HEAD") {
-                        ... on Commit { abbreviatedOid author { date, name } messageHeadline }
+                        ... on Commit { abbreviatedOid author { date name } messageHeadline }
                     }
                 }
             }"#;
@@ -511,6 +511,74 @@ Date:   {date}\n"
             }
         }
         _ => todo!(),
+    }
+    Ok(())
+}
+
+fn list_all_remote(ctx: &Context) -> Result<()> {
+    let query = r#"query($cursor: String) {
+        viewer {
+            repositories(
+                after: $cursor
+                first: 100
+                ownerAffiliations: [OWNER, COLLABORATOR, ORGANIZATION_MEMBER]
+            ) {
+                nodes {
+                    nameWithOwner
+                    object(expression: "HEAD") {
+                        ... on Commit { abbreviatedOid author { date name } messageHeadline }
+                    }
+                }
+                pageInfo { endCursor }
+                totalCount
+            }
+        }
+    }"#;
+    let mut repos = vec![];
+    let mut cursor = None;
+    let mut total = None;
+    loop {
+        let res = Context::graphql(ctx.token())
+            .send_json(json!({ "query": query, "variables": { "cursor": cursor } }))?
+            .body_mut()
+            .read_json::<Value>()?;
+
+        repos.append(&mut serde_json::from_value::<Vec<LRepo>>(
+            res.pointer("/data/viewer/repositories/nodes")
+                .with_context(|| format!("invalid format (nodes): {res}"))?
+                .clone(),
+        )?);
+
+        if total.is_none() {
+            total = Some(
+                res.pointer("/data/viewer/repositories/totalCount")
+                    .and_then(|x| x.as_i64())
+                    .with_context(|| format!("invalid format (totalCount): {res}"))?,
+            );
+        }
+        cursor = res
+            .pointer("/data/viewer/repositories/pageInfo/endCursor")
+            .and_then(|x| x.as_str().map(|x| x.to_owned()));
+        if total.is_some_and(|total| total as usize == repos.len()) || cursor.is_none() {
+            break;
+        }
+    }
+    repos.sort_by(|a, b| a.name_with_owner.cmp(&b.name_with_owner));
+    for LRepo {
+        name_with_owner,
+        object:
+            LCommit {
+                abbreviated_oid,
+                author,
+                message_headline,
+            },
+    } in repos
+    {
+        println!(
+            "{name_with_owner} [{abbreviated_oid}] {}; {}: {message_headline}",
+            author.name,
+            to_relative(author.date),
+        );
     }
     Ok(())
 }
