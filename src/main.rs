@@ -20,6 +20,7 @@ use base64::{
     Engine,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
+use jiff::Timestamp;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 use ureq::{
@@ -261,7 +262,7 @@ struct LCommit {
 
 #[derive(Debug, Deserialize)]
 struct LAuthor {
-    date: String,
+    date: Timestamp,
     name: String,
 }
 
@@ -504,7 +505,8 @@ Date:   {date}\n"
             {
                 println!(
                     "{name_with_owner} [{abbreviated_oid}] {}; {}: {message_headline}",
-                    author.name, author.date,
+                    author.name,
+                    to_relative(author.date),
                 );
             }
         }
@@ -759,4 +761,59 @@ fn find_updated_repos(ctx: &Context) -> Vec<&RemoteRepo> {
             old.is_none() || old.is_some_and(|old_push_time| &repo.pushed_at > old_push_time)
         })
         .collect()
+}
+
+fn to_relative(t: Timestamp) -> String {
+    let now = Timestamp::now();
+    if t > now {
+        return String::from("in the future");
+    }
+    let mut diff = (now - t).as_secs();
+    if diff < 90 {
+        return sp(diff, "second");
+    }
+    diff = (diff + 30) / 60;
+    if diff < 90 {
+        return sp(diff, "minute");
+    }
+    diff = (diff + 30) / 60;
+    if diff < 36 {
+        return sp(diff, "hour");
+    }
+    diff = (diff + 12) / 24;
+    if diff < 14 {
+        return sp(diff, "day");
+    }
+    // 10 weeks
+    if diff < 70 {
+        return sp(diff, "week");
+    }
+    // 1 year
+    if diff < 365 {
+        return sp(diff, "month");
+    }
+    // 5 years
+    if diff < 365 * 5 {
+        // x = 365 / 12
+        // result = diff / x
+        // for rounding, result = (diff + x / 2) / x
+        //                      = (2diff + x) / 2x
+        // take in x, result = (2diff + 365 / 12) / (2 * 365 / 12)
+        //                   = (2 * 12 * diff + 365) / (2 * 365)
+        let total_months = (2 * 12 * diff + 365) / (2 * 365);
+        let years = total_months / 12;
+        let months = total_months % 12;
+        if months != 0 {
+            return format!("{}, {}", sp(years, "year"), sp(months, "month"));
+        }
+        return sp(years, "year");
+    }
+    // 182 / 365 = 0.49… < 0.5, so the rounding result should be 0 years. (182 + 182) / 365 < 1, which is correct.
+    // However, in Git source code, they choose `183` here. (182 + 183) / 365 = 1, which is wrong.
+    sp((diff + 182) / 365, "year")
+}
+
+#[inline]
+fn sp(x: i64, unit: &str) -> String {
+    format!("{x} {unit}{} ago", if x == 1 { "" } else { "s" })
 }
