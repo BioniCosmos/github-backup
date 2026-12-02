@@ -162,7 +162,7 @@ impl Context {
 }
 
 #[rustfmt::skip]
-macro_rules! version { () => { "0.1" }; }
+macro_rules! version { () => { env!("CARGO_PKG_VERSION") }; }
 const HELP_MESSAGE: &str = concat!("GitHub Backup ", version!(), "\n
 If there are no arguments, a backup operation will be performed.
   -l, --list [repo name]/[owner name/repo name]      list the information of one or all local repositories
