@@ -1,6 +1,6 @@
 use std::{
     cell::{LazyCell, OnceCell},
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     env,
     fmt::Debug,
     fs::{self, File},
@@ -177,14 +177,23 @@ fn main() -> Result<()> {
         match args[1].as_str() {
             "-l" | "--list" => match args.len() {
                 3 => list_repo(&ctx, &args[2])?,
-                2 => list_all_repos(&ctx)?,
+                2 => {
+                    for (name, commit) in list_all_repos(&ctx)? {
+                        println!("{name} {commit}");
+                    }
+                }
                 _ => eprintln!("Too many arguments. Try `--help` for more information."),
             },
             "-r" | "--remote" => match args.len() {
                 3 => list_remote_repo(&ctx, &args[2])?,
-                2 => list_all_remote(&ctx)?,
+                2 => {
+                    for (name, commit) in list_all_remote(&ctx)? {
+                        println!("{name} {commit}");
+                    }
+                }
                 _ => eprintln!("Too many arguments. Try `--help` for more information."),
             },
+            "-d" | "--diff" => diff(&ctx)?,
             "-v" | "--version" => println!("GitHub Backup {}", version!()),
             "-h" | "--help" => println!("{HELP_MESSAGE}"),
             _ => eprintln!("invalid arguments\n\n{HELP_MESSAGE}"),
@@ -402,16 +411,16 @@ fn list_repo(ctx: &Context, repo_name: &str) -> Result<()> {
     Ok(())
 }
 
-fn list_all_repos(ctx: &Context) -> Result<()> {
+fn list_all_repos(ctx: &Context) -> Result<Vec<(&str, String)>> {
     let repos = ctx.local().flat_sorted();
     let result = Task::scope(repos.len().min(8), |scope| {
-        for repo in repos {
+        for repo in &repos {
             scope.run(|| {
                 let output = Command::new("git")
                     .current_dir(&repo.path)
                     .arg("log")
                     .arg("-1")
-                    .arg("--pretty=[%h] %an; %ar: %s")
+                    .arg("--pretty=format:[%h] %an; %ar: %s")
                     .output()?;
                 ensure!(
                     output.status.success() && output.stderr.is_empty(),
@@ -420,18 +429,15 @@ fn list_all_repos(ctx: &Context) -> Result<()> {
                     output.status,
                     indent(String::from_utf8_lossy_owned(output.stderr).trim(), "    "),
                 );
-                Ok(format!(
-                    "{} {}",
-                    repo.full_name,
-                    String::from_utf8_lossy_owned(output.stdout),
-                ))
+                Ok(String::from_utf8_lossy_owned(output.stdout))
             });
         }
     })?;
-    for repo_info in result {
-        print!("{repo_info}");
-    }
-    Ok(())
+    Ok(repos
+        .into_iter()
+        .map(|repo| repo.full_name.as_str())
+        .zip(result)
+        .collect())
 }
 
 fn list_remote_repo(ctx: &Context, repo_name: &str) -> Result<()> {
@@ -515,7 +521,7 @@ Date:   {date}\n"
     Ok(())
 }
 
-fn list_all_remote(ctx: &Context) -> Result<()> {
+fn list_all_remote(ctx: &Context) -> Result<Vec<(String, String)>> {
     let query = r#"query($cursor: String) {
         viewer {
             repositories(
@@ -564,22 +570,74 @@ fn list_all_remote(ctx: &Context) -> Result<()> {
         }
     }
     repos.sort_by(|a, b| a.name_with_owner.cmp(&b.name_with_owner));
-    for LRepo {
-        name_with_owner,
-        object:
-            LCommit {
-                abbreviated_oid,
-                author,
-                message_headline,
+    Ok(repos
+        .into_iter()
+        .map(
+            |LRepo {
+                 name_with_owner,
+                 object:
+                     LCommit {
+                         abbreviated_oid,
+                         author,
+                         message_headline,
+                     },
+             }| {
+                (
+                    name_with_owner,
+                    format!(
+                        "[{abbreviated_oid}] {}; {}: {message_headline}",
+                        author.name,
+                        to_relative(author.date),
+                    ),
+                )
             },
-    } in repos
-    {
+        )
+        .collect())
+}
+
+fn diff(ctx: &Context) -> Result<()> {
+    let local: Vec<(&str, String)> = list_all_repos(ctx)?;
+    let remote = list_all_remote(ctx)?;
+
+    let mut repos = BTreeMap::new();
+    for (name, commit) in &local {
+        repos.entry(*name).or_insert(("", "")).0 = commit
+    }
+    for (name, commit) in &remote {
+        repos.entry(name).or_insert(("", "")).1 = commit
+    }
+
+    let name_column_width = repos.keys().map(|name| name.len()).max().unwrap();
+    let local_column_width = local.iter().map(|(_, commit)| commit.len()).max().unwrap();
+    let remote_column_width = remote.iter().map(|(_, commit)| commit.len()).max().unwrap();
+
+    println!(
+        "+{}+{}+{}+",
+        "-".repeat(name_column_width + 2),
+        "-".repeat(local_column_width + 2),
+        "-".repeat(remote_column_width + 2),
+    );
+    println!(
+        "| {:name_column_width$} | {:local_column_width$} | {:remote_column_width$} |",
+        "Name", "Local", "Remote",
+    );
+    println!(
+        "+{}+{}+{}+",
+        "-".repeat(name_column_width + 2),
+        "-".repeat(local_column_width + 2),
+        "-".repeat(remote_column_width + 2),
+    );
+    for (name, (local, remote)) in repos {
         println!(
-            "{name_with_owner} [{abbreviated_oid}] {}; {}: {message_headline}",
-            author.name,
-            to_relative(author.date),
+            "| {name:name_column_width$} | {local:local_column_width$} | {remote:remote_column_width$} |",
         );
     }
+    println!(
+        "+{}+{}+{}+",
+        "-".repeat(name_column_width + 2),
+        "-".repeat(local_column_width + 2),
+        "-".repeat(remote_column_width + 2),
+    );
     Ok(())
 }
 
